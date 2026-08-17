@@ -34,6 +34,8 @@ android {
 }
 
 dependencies {
+    testImplementation(libs.junit)
+
     api(project(":jdcrhttp"))
     api(jdcr.ktor.client.websockets)
 

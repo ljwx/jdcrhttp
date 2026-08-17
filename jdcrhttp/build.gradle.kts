@@ -34,6 +34,8 @@ android {
 }
 
 dependencies {
+    testImplementation(libs.junit)
+
     api(jdcr.jdcr.dev.base)
 
     api(jdcr.ktor.client.core)

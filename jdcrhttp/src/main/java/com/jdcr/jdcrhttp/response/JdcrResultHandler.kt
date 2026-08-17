@@ -1,9 +1,9 @@
 package com.jdcr.jdcrhttp.response
 
+import com.jdcr.jdcrhttp.exception.JdcrHttpException
 import com.jdcr.jdcrhttp.util.JdcrHttpLog
 import com.jdcr.jdcrhttp.util.JdcrHttpUtils
 import io.ktor.client.call.NoTransformationFoundException
-import io.ktor.client.call.body
 import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.plugins.ClientRequestException
 import io.ktor.client.plugins.HttpRequestTimeoutException
@@ -11,6 +11,7 @@ import io.ktor.client.plugins.RedirectResponseException
 import io.ktor.client.plugins.ServerResponseException
 import io.ktor.client.plugins.websocket.WebSocketException
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
 import io.ktor.network.sockets.SocketTimeoutException
 import io.ktor.serialization.ContentConvertException
 import io.ktor.util.network.UnresolvedAddressException
@@ -38,23 +39,33 @@ suspend inline fun <reified T> handleRequestResult(
 }
 
 @PublishedApi
-internal suspend fun readErrorBodyOrFallback(
+internal suspend fun readErrorBodyOrNull(
     response: HttpResponse,
-    fallback: String,
-): String {
+): String? {
     return try {
-        response.body<String>()
+        response.bodyAsText()
+            .takeIf { it.isNotBlank() }
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
-        fallback
+        null
     }
 }
 
-suspend inline fun <reified T> getRequestFailResult(
+private fun failure(
+    reason: FailureReason,
+    message: String,
+    cause: Throwable? = null,
+    code: Int? = null,
+    responseBody: String? = null,
+) = JdcrHttpResult.Failure(
+    JdcrHttpException(reason, code, responseBody, message, cause)
+)
+
+suspend fun getRequestFailResult(
     pathOrUrl: String,
     e: Exception
-): JdcrHttpResult<T> {
+): JdcrHttpResult.Failure {
     return when (e) {
 
         is CancellationException -> throw e
@@ -62,86 +73,157 @@ suspend inline fun <reified T> getRequestFailResult(
         is ClientRequestException -> {
             // 4xx 错误（400, 401, 403, 404 等）
             // 前提：expectSuccess = true
-            val msg = readErrorBodyOrFallback(response = e.response, fallback = e.message)
+            val responseBody = readErrorBodyOrNull(response = e.response)
             val status = e.response.status
-            JdcrHttpLog.w("客户端错误:${pathOrUrl.safePath()},$status,$msg", e)
-            JdcrHttpResult.Failure.HttpError(e.response.status.value, msg)
+            val message = "客户端错误:${pathOrUrl.safePath()},$status,$responseBody"
+            JdcrHttpLog.w(message, e)
+            failure(
+                reason = FailureReason.HTTP,
+                code = status.value,
+                message = responseBody ?: e.message,
+                responseBody = responseBody,
+                cause = e
+            )
         }
 
         is ServerResponseException -> {
             // 5xx 错误（500, 502, 503 等）
             // 前提：expectSuccess = true
-            val msg = readErrorBodyOrFallback(response = e.response, fallback = e.message)
+            val responseBody = readErrorBodyOrNull(response = e.response)
             val status = e.response.status
-            JdcrHttpLog.w("服务端错误:${pathOrUrl.safePath()},$status,$msg", e)
-            JdcrHttpResult.Failure.HttpError(e.response.status.value, msg)
+            val message = "服务端错误:${pathOrUrl.safePath()},$status,$responseBody"
+            JdcrHttpLog.w(message, e)
+            failure(
+                reason = FailureReason.HTTP,
+                code = status.value,
+                message = responseBody ?: e.message,
+                responseBody = responseBody,
+                cause = e
+            )
         }
 
         is UnresolvedAddressException -> {
             // 无法访问
-            JdcrHttpLog.w("接口地址异常:${pathOrUrl.safePath()}", e)
-            JdcrHttpResult.Failure.ConnectError(e)
+            val message = "接口地址异常:${pathOrUrl.safePath()}"
+            JdcrHttpLog.w(message, e)
+            failure(
+                reason = FailureReason.CONNECTION,
+                message = message,
+                cause = e
+            )
         }
 
         is HttpRequestTimeoutException -> {
             // 请求超时
-            JdcrHttpLog.w("请求超时:${pathOrUrl.safePath()}", e)
-            JdcrHttpResult.Failure.LocalError.Timeout(e)
+            val message = "请求超时:${pathOrUrl.safePath()}"
+            JdcrHttpLog.w(message, e)
+            failure(
+                reason = FailureReason.TIMEOUT,
+                message = message,
+                cause = e
+            )
         }
 
         is ConnectTimeoutException -> {
             // 连接超时
-            JdcrHttpLog.w("连接超时:${pathOrUrl.safePath()}", e)
-            JdcrHttpResult.Failure.LocalError.Timeout(e)
+            val message = "连接超时:${pathOrUrl.safePath()}"
+            JdcrHttpLog.w(message, e)
+            failure(
+                reason = FailureReason.TIMEOUT,
+                message = message,
+                cause = e
+            )
         }
 
         is SocketTimeoutException -> {
             // Socket超时
-            JdcrHttpLog.w("Socket超时:${pathOrUrl.safePath()}", e)
-            JdcrHttpResult.Failure.LocalError.Timeout(e)
+            val message = "Socket超时:${pathOrUrl.safePath()}"
+            JdcrHttpLog.w(message, e)
+            failure(
+                reason = FailureReason.TIMEOUT,
+                message = message,
+                cause = e
+            )
         }
 
         is IOException -> {
             // 网络异常（断网、DNS 解析失败等）
-            JdcrHttpLog.w("网络异常:${pathOrUrl.safePath()}", e)
-            JdcrHttpResult.Failure.LocalError.Network(e)
+            val message = "网络异常:${pathOrUrl.safePath()}"
+            JdcrHttpLog.w(message, e)
+            failure(
+                reason = FailureReason.NETWORK,
+                message = message,
+                cause = e
+            )
         }
 
         is SerializationException, is ContentConvertException -> {
             // JSON 解析失败
-            JdcrHttpLog.w("Json解析失败:${pathOrUrl.safePath()}", e)
-            JdcrHttpResult.Failure.LocalError.Serialization(e)
+            val message = "Json解析失败:${pathOrUrl.safePath()}"
+            JdcrHttpLog.w(message, e)
+            failure(
+                reason = FailureReason.SERIALIZATION,
+                message = message,
+                cause = e
+            )
         }
 
         is RedirectResponseException -> {
-            val msg = readErrorBodyOrFallback(response = e.response, fallback = e.message)
+            val responseBody = readErrorBodyOrNull(response = e.response)
             val status = e.response.status
-            JdcrHttpLog.w("重定向响应异常:${pathOrUrl.safePath()},$status,$msg", e)
-            JdcrHttpResult.Failure.HttpError(e.response.status.value, msg)
+            val message = "重定向响应异常:${pathOrUrl.safePath()},$status,$responseBody"
+            JdcrHttpLog.w(message, e)
+            failure(
+                reason = FailureReason.HTTP,
+                code = status.value,
+                responseBody = responseBody,
+                message = responseBody ?: e.message,
+                cause = e
+            )
         }
 
         is NoTransformationFoundException -> {
             // 可能是wss使用了https
-            JdcrHttpLog.w("可能是http协议错了:${pathOrUrl.safePath()}", e)
-            JdcrHttpResult.Failure.ConnectError(e)
+            val message = "可能是http协议错了:${pathOrUrl.safePath()}"
+            JdcrHttpLog.w(message, e)
+            failure(
+                reason = FailureReason.CONNECTION,
+                message = message,
+                cause = e
+            )
         }
 
         is ClosedSendChannelException,
         is ClosedReceiveChannelException -> {
-            JdcrHttpLog.w("WebSocket通道已关闭:${pathOrUrl.safePath()}", e) //针对ws
-            JdcrHttpResult.Failure.LocalError.WsClosed(e)
+            val message = "WebSocket通道已关闭:${pathOrUrl.safePath()}"
+            JdcrHttpLog.w(message, e) //针对ws
+            failure(
+                reason = FailureReason.WEBSOCKET_CLOSED,
+                message = message,
+                cause = e
+            )
         }
 
         is WebSocketException -> {
             // WebSocket 独有的异常（比如握手失败 400/401/403 等）
-            JdcrHttpLog.w("WebSocket异常:${pathOrUrl.safePath()}", e)
-            JdcrHttpResult.Failure.ConnectError(e)
+            val message = "WebSocket异常:${pathOrUrl.safePath()}"
+            JdcrHttpLog.w(message, e)
+            failure(
+                reason = FailureReason.CONNECTION,
+                message = message,
+                cause = e
+            )
         }
 
         else -> {
             // 兜底捕获
-            JdcrHttpLog.w("未知异常:${pathOrUrl.safePath()}", e)
-            JdcrHttpResult.Failure.LocalError.Unknown(e)
+            val message = "未知异常:${pathOrUrl.safePath()}"
+            JdcrHttpLog.w(message, e)
+            failure(
+                reason = FailureReason.UNKNOWN,
+                message = message,
+                cause = e
+            )
         }
 
     }

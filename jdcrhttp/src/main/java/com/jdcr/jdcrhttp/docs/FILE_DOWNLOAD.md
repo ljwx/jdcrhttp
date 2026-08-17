@@ -429,12 +429,13 @@ class FileDownloadWorker(
 
                 is JdcrDownloadState.Completed -> terminalResult = Result.success()
                 is JdcrDownloadState.Failed -> {
-                    terminalResult = when (val error = event.error) {
-                        is JdcrHttpResult.Failure.ConnectError,
-                        is JdcrHttpResult.Failure.LocalError.Network,
-                        is JdcrHttpResult.Failure.LocalError.Timeout -> Result.retry()
+                    val error = event.error
+                    terminalResult = when (error.reason) {
+                        FailureReason.CONNECTION,
+                        FailureReason.NETWORK,
+                        FailureReason.TIMEOUT -> Result.retry()
 
-                        is JdcrHttpResult.Failure.HttpError -> {
+                        FailureReason.HTTP -> {
                             if (error.code == 408 || error.code == 429 || error.code >= 500) {
                                 Result.retry()
                             } else {

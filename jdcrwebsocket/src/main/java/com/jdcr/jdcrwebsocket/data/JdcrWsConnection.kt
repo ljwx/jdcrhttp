@@ -1,5 +1,7 @@
 package com.jdcr.jdcrwebsocket.data
 
+import com.jdcr.jdcrhttp.exception.JdcrHttpException
+import com.jdcr.jdcrhttp.response.FailureReason
 import com.jdcr.jdcrhttp.response.JdcrHttpResult
 import com.jdcr.jdcrhttp.response.getRequestFailResult
 import com.jdcr.jdcrhttp.serialization.JdcrJsonCodec
@@ -32,7 +34,13 @@ class JdcrWsConnection(
             JdcrHttpResult.Success(Unit)
         } catch (e: CancellationException) {
             currentCoroutineContext().ensureActive()
-            JdcrHttpResult.Failure.LocalError.WsClosed(e)
+            JdcrHttpResult.Failure(
+                JdcrHttpException(
+                    reason = FailureReason.WEBSOCKET_CLOSED,
+                    message = "WebSocket通道已关闭",
+                    cause = e,
+                )
+            )
         } catch (e: Exception) {
             getRequestFailResult(pathOrUrl, e)
         }
@@ -52,7 +60,13 @@ class JdcrWsConnection(
             JdcrHttpResult.Success(Unit)
         } catch (e: CancellationException) {
             currentCoroutineContext().ensureActive()
-            JdcrHttpResult.Failure.LocalError.WsClosed(e)
+            JdcrHttpResult.Failure(
+                JdcrHttpException(
+                    reason = FailureReason.WEBSOCKET_CLOSED,
+                    message = "WebSocket通道已关闭",
+                    cause = e,
+                )
+            )
         } catch (e: Exception) {
             getRequestFailResult(pathOrUrl, e)
         }

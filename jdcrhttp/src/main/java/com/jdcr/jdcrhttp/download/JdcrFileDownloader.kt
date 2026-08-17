@@ -4,8 +4,6 @@ import android.system.ErrnoException
 import android.system.Os
 import com.jdcr.jdcrhttp.request.JdcrRequestOptions
 import com.jdcr.jdcrhttp.request.applyJdcrRequest
-import com.jdcr.jdcrhttp.response.JdcrHttpResult
-import com.jdcr.jdcrhttp.response.failureOrNull
 import com.jdcr.jdcrhttp.response.getRequestFailResult
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.ClientRequestException
@@ -66,13 +64,11 @@ internal class JdcrFileDownloader(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            val failure = getRequestFailResult<Unit>(request.pathOrUrl, error)
-                .failureOrNull()
-                ?: JdcrHttpResult.Failure.LocalError.Unknown(error)
+            val failure = getRequestFailResult(request.pathOrUrl, error)
             val metadata = readMetadata(request.metadataFile)
             val resumable = request.partialFile.length() > 0L &&
-                metadata?.sourceKey == sourceKey(resolveUrl(request.pathOrUrl)) &&
-                metadata.validator.value.isNotBlank()
+                    metadata?.sourceKey == sourceKey(resolveUrl(request.pathOrUrl)) &&
+                    metadata.validator.value.isNotBlank()
 
             emit(
                 JdcrDownloadState.Failed(
@@ -178,7 +174,7 @@ internal class JdcrFileDownloader(
                     if (contentRange.start != resumeContext.offset) {
                         throw JdcrDownloadProtocolException(
                             "Content-Range 起点错误，expected=${resumeContext.offset}, " +
-                                "actual=${contentRange.start}"
+                                    "actual=${contentRange.start}"
                         )
                     }
                     val rangeLength = contentRange.endInclusive - contentRange.start + 1L
@@ -292,7 +288,7 @@ internal class JdcrFileDownloader(
 
                 val now = System.nanoTime()
                 val intervalElapsed = now - lastProgressAt >=
-                    request.progressIntervalMillis * NANOS_PER_MILLISECOND
+                        request.progressIntervalMillis * NANOS_PER_MILLISECOND
                 val downloadFinished = totalBytes != null && bytesDownloaded == totalBytes
                 if (intervalElapsed || downloadFinished) {
                     emitProgress(
@@ -426,8 +422,8 @@ internal class JdcrFileDownloader(
 
         val metadata = readMetadata(request.metadataFile)
         val canResume = metadata != null &&
-            metadata.sourceKey == sourceKey(url) &&
-            metadata.validator.value.isNotBlank()
+                metadata.sourceKey == sourceKey(url) &&
+                metadata.validator.value.isNotBlank()
         if (!canResume) {
             resetPartial(request)
             return ResumeContext(0L, null)

@@ -99,7 +99,7 @@ class StreamingQaManager {
                 val answerResult = answerDeferred.await()
                 val audioResult = audioDeferred.await()
 
-                if (answerResult.isFailure || audioResult.isFailure) {
+                if (!answerResult.isSuccess || !audioResult.isSuccess) {
                     emitConnectFailure(answerResult, audioResult)
 
                     // 一侧成功、另一侧失败时，成功的一侧也要立即关闭。
@@ -117,7 +117,7 @@ class StreamingQaManager {
                 }
 
                 wsConnection.sendTextData(AudioCommand.Start)
-                    .onFailure { failAudio(it.toThrowable()) }
+                    .onFailure { failAudio(it.exception) }
 
                 // 收集 SSE 文本，并实时转发给音频服务。
                 collectAnswerEvents(sseConnection) { textEvent ->
@@ -127,7 +127,7 @@ class StreamingQaManager {
                     }
 
                     wsConnection.sendTextData(command)
-                        .onFailure { failAudio(it.toThrowable()) }
+                        .onFailure { failAudio(it.exception) }
                 }
 
                 // 结构化并发会等待 audioJob 完成。
@@ -280,7 +280,7 @@ private suspend fun collectAnswerEvents(
                 .onFailure { failure ->
                     // JdcrHttpResult.Failure 是 Flow 中的一个值，不会进入 Flow.catch。
                     stopped = true
-                    failAnswer(failure.toThrowable())
+                    failAnswer(failure.exception)
                 }
         }
         .takeWhile { !stopped }
@@ -446,7 +446,7 @@ private suspend fun collectAudioEvents(connection: JdcrWsConnection) {
                     .onFailure { failure ->
                         // 网络库封装的 Failure 也是事件值，要显式处理。
                         buffer?.streamEnd()
-                        failAudio(failure.toThrowable())
+                        failAudio(failure.exception)
                     }
             }
     } finally {

@@ -1,5 +1,6 @@
 package com.jdcr.jdcrhttp.response
 
+import com.jdcr.jdcrhttp.exception.JdcrHttpException
 import com.jdcr.jdcrhttp.util.JdcrHttpLog
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.charsets.TooLongLineException
@@ -126,9 +127,5 @@ internal fun ByteReadChannel.asSseEventsResult(
 }.catch { e ->
     if (e is CancellationException) throw e
     val exception = e as? Exception ?: Exception(e)
-    if (pathOrUrl.isNotEmpty()) {
-        emit(getRequestFailResult(pathOrUrl, exception))
-    } else {
-        emit(JdcrHttpResult.Failure.LocalError.Network(exception))
-    }
+    emit(getRequestFailResult(pathOrUrl, exception))
 }.flowOn(Dispatchers.IO)

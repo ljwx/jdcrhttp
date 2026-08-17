@@ -2,8 +2,6 @@ package com.jdcr.jdcrhttp.upload
 
 import com.jdcr.jdcrhttp.request.JdcrRequestOptions
 import com.jdcr.jdcrhttp.request.applyJdcrRequest
-import com.jdcr.jdcrhttp.response.JdcrHttpResult
-import com.jdcr.jdcrhttp.response.failureOrNull
 import com.jdcr.jdcrhttp.response.getRequestFailResult
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
@@ -52,9 +50,7 @@ internal class JdcrFileUploader(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            val failure = getRequestFailResult<Unit>(request.pathOrUrl, error)
-                .failureOrNull()
-                ?: JdcrHttpResult.Failure.LocalError.Unknown(error)
+            val failure = getRequestFailResult(request.pathOrUrl, error)
             emit(
                 JdcrUploadState.Failed(
                     error = failure,

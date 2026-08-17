@@ -1,6 +1,8 @@
 package com.jdcr.jdcrwebsocket
 
 import com.jdcr.jdcrhttp.IJdcrHttpManager
+import com.jdcr.jdcrhttp.exception.JdcrHttpException
+import com.jdcr.jdcrhttp.response.FailureReason
 import com.jdcr.jdcrhttp.response.JdcrHttpResult
 import com.jdcr.jdcrhttp.response.getRequestFailResult
 import com.jdcr.jdcrhttp.response.handleRequestResult
@@ -236,7 +238,15 @@ class JdcrWebSocketManager(
                     when (cause) {
                         is CancellationException -> {
                             currentCoroutineContext().ensureActive()
-                            emit(JdcrHttpResult.Failure.LocalError.WsClosed(cause))
+                            emit(
+                                JdcrHttpResult.Failure(
+                                    JdcrHttpException(
+                                        FailureReason.WEBSOCKET_CLOSED,
+                                        message = "WebSocket连接已关闭",
+                                        cause = cause
+                                    )
+                                )
+                            )
                         }
 
                         is Exception -> {

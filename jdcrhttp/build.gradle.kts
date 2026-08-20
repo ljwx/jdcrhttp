@@ -35,8 +35,7 @@ android {
 
 dependencies {
     testImplementation(libs.junit)
-
-    api(jdcr.jdcr.dev.base)
+    testImplementation("io.ktor:ktor-client-mock:${jdcr.versions.ktorClient.get()}")
 
     api(jdcr.ktor.client.core)
     api(jdcr.ktor.client.cio) // 纯 Kotlin 引擎

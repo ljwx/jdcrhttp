@@ -15,6 +15,9 @@ class WsEventTest {
 
         assertEquals("0123", event.getSimpleInfo(endIndex = 4))
         assertEquals("0123456789", event.getSimpleInfo(startIndex = -10, endIndex = 100))
+        assertEquals("", event.getSimpleInfo(startIndex = 100, endIndex = 200))
+        assertEquals("", event.getSimpleInfo(startIndex = 8, endIndex = 3))
+        assertEquals("", event.getSimpleInfo(endIndex = -1))
     }
 
     @Test

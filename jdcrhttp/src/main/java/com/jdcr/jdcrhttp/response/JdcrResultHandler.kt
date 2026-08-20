@@ -22,7 +22,7 @@ import kotlinx.serialization.SerializationException
 import kotlin.coroutines.cancellation.CancellationException
 
 @PublishedApi
-internal fun String.safePath() = JdcrHttpUtils.sanitizeLogMessage(this, "****")
+internal fun String.sanitizeMessage() = JdcrHttpUtils.sanitizeLogMessage(this, "****")
 
 suspend inline fun <reified T> handleRequestResult(
     pathOrUrl: String,
@@ -31,7 +31,7 @@ suspend inline fun <reified T> handleRequestResult(
     return try {
         JdcrHttpResult.Success(execute())
     } catch (e: CancellationException) {
-        JdcrHttpLog.i("协程网络请求取消:${pathOrUrl.safePath()}")
+        JdcrHttpLog.i("协程网络请求取消:${pathOrUrl.sanitizeMessage()}")
         throw e
     } catch (e: Exception) {
         getRequestFailResult(pathOrUrl, e)
@@ -44,7 +44,7 @@ internal suspend fun readErrorBodyOrNull(
 ): String? {
     return try {
         response.bodyAsText()
-            .takeIf { it.isNotBlank() }
+            .takeIf { it.isNotBlank() }?.sanitizeMessage()
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
@@ -75,7 +75,7 @@ suspend fun getRequestFailResult(
             // 前提：expectSuccess = true
             val responseBody = readErrorBodyOrNull(response = e.response)
             val status = e.response.status
-            val message = "客户端错误:${pathOrUrl.safePath()},$status,$responseBody"
+            val message = "客户端错误:${pathOrUrl.sanitizeMessage()},$status,$responseBody"
             JdcrHttpLog.w(message, e)
             failure(
                 reason = FailureReason.HTTP,
@@ -91,7 +91,7 @@ suspend fun getRequestFailResult(
             // 前提：expectSuccess = true
             val responseBody = readErrorBodyOrNull(response = e.response)
             val status = e.response.status
-            val message = "服务端错误:${pathOrUrl.safePath()},$status,$responseBody"
+            val message = "服务端错误:${pathOrUrl.sanitizeMessage()},$status,$responseBody"
             JdcrHttpLog.w(message, e)
             failure(
                 reason = FailureReason.HTTP,
@@ -104,7 +104,7 @@ suspend fun getRequestFailResult(
 
         is UnresolvedAddressException -> {
             // 无法访问
-            val message = "接口地址异常:${pathOrUrl.safePath()}"
+            val message = "接口地址异常:${pathOrUrl.sanitizeMessage()}"
             JdcrHttpLog.w(message, e)
             failure(
                 reason = FailureReason.CONNECTION,
@@ -115,7 +115,7 @@ suspend fun getRequestFailResult(
 
         is HttpRequestTimeoutException -> {
             // 请求超时
-            val message = "请求超时:${pathOrUrl.safePath()}"
+            val message = "请求超时:${pathOrUrl.sanitizeMessage()}"
             JdcrHttpLog.w(message, e)
             failure(
                 reason = FailureReason.TIMEOUT,
@@ -126,7 +126,7 @@ suspend fun getRequestFailResult(
 
         is ConnectTimeoutException -> {
             // 连接超时
-            val message = "连接超时:${pathOrUrl.safePath()}"
+            val message = "连接超时:${pathOrUrl.sanitizeMessage()}"
             JdcrHttpLog.w(message, e)
             failure(
                 reason = FailureReason.TIMEOUT,
@@ -137,7 +137,7 @@ suspend fun getRequestFailResult(
 
         is SocketTimeoutException -> {
             // Socket超时
-            val message = "Socket超时:${pathOrUrl.safePath()}"
+            val message = "Socket超时:${pathOrUrl.sanitizeMessage()}"
             JdcrHttpLog.w(message, e)
             failure(
                 reason = FailureReason.TIMEOUT,
@@ -148,7 +148,7 @@ suspend fun getRequestFailResult(
 
         is IOException -> {
             // 网络异常（断网、DNS 解析失败等）
-            val message = "网络异常:${pathOrUrl.safePath()}"
+            val message = "网络异常:${pathOrUrl.sanitizeMessage()}"
             JdcrHttpLog.w(message, e)
             failure(
                 reason = FailureReason.NETWORK,
@@ -159,7 +159,7 @@ suspend fun getRequestFailResult(
 
         is SerializationException, is ContentConvertException -> {
             // JSON 解析失败
-            val message = "Json解析失败:${pathOrUrl.safePath()}"
+            val message = "Json解析失败:${pathOrUrl.sanitizeMessage()}"
             JdcrHttpLog.w(message, e)
             failure(
                 reason = FailureReason.SERIALIZATION,
@@ -171,7 +171,7 @@ suspend fun getRequestFailResult(
         is RedirectResponseException -> {
             val responseBody = readErrorBodyOrNull(response = e.response)
             val status = e.response.status
-            val message = "重定向响应异常:${pathOrUrl.safePath()},$status,$responseBody"
+            val message = "重定向响应异常:${pathOrUrl.sanitizeMessage()},$status,$responseBody"
             JdcrHttpLog.w(message, e)
             failure(
                 reason = FailureReason.HTTP,
@@ -184,7 +184,7 @@ suspend fun getRequestFailResult(
 
         is NoTransformationFoundException -> {
             // 可能是wss使用了https
-            val message = "可能是http协议错了:${pathOrUrl.safePath()}"
+            val message = "可能是http协议错了:${pathOrUrl.sanitizeMessage()}"
             JdcrHttpLog.w(message, e)
             failure(
                 reason = FailureReason.CONNECTION,
@@ -195,7 +195,7 @@ suspend fun getRequestFailResult(
 
         is ClosedSendChannelException,
         is ClosedReceiveChannelException -> {
-            val message = "WebSocket通道已关闭:${pathOrUrl.safePath()}"
+            val message = "WebSocket通道已关闭:${pathOrUrl.sanitizeMessage()}"
             JdcrHttpLog.w(message, e) //针对ws
             failure(
                 reason = FailureReason.WEBSOCKET_CLOSED,
@@ -206,7 +206,7 @@ suspend fun getRequestFailResult(
 
         is WebSocketException -> {
             // WebSocket 独有的异常（比如握手失败 400/401/403 等）
-            val message = "WebSocket异常:${pathOrUrl.safePath()}"
+            val message = "WebSocket异常:${pathOrUrl.sanitizeMessage()}"
             JdcrHttpLog.w(message, e)
             failure(
                 reason = FailureReason.CONNECTION,
@@ -217,7 +217,7 @@ suspend fun getRequestFailResult(
 
         else -> {
             // 兜底捕获
-            val message = "未知异常:${pathOrUrl.safePath()}"
+            val message = "未知异常:${pathOrUrl.sanitizeMessage()}"
             JdcrHttpLog.w(message, e)
             failure(
                 reason = FailureReason.UNKNOWN,

@@ -36,6 +36,8 @@ android {
 }
 
 dependencies {
+    implementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    implementation("com.github.ljwx.JdcrCompose:jdcrpullrefresh:0.6.1-SNAPSHOT")
     implementation(libs.jdcr.log)
 
     implementation(libs.androidx.core.ktx)

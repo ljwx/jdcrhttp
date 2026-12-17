@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 fun WebSocketSession.incomingText(): Flow<String> = flow {
@@ -102,11 +103,13 @@ class JdcrWebSocketManager(
         onMessage: (WsMessage) -> Unit,
         onReady: suspend DefaultClientWebSocketSession.() -> Unit,
     ): JdcrHttpResult<Any> {
+        wsScope.ensureActive()
         val url = resolveUrl(pathOrUrl)
         var session: DefaultClientWebSocketSession? = null
         try {
             session = client.webSocketSession(urlString = url, block = request)
             synchronized(connectionLock) {
+                wsScope.ensureActive()
                 sessions.getOrPut(url) { mutableSetOf() }.add(session)
             }
             try {
@@ -135,15 +138,12 @@ class JdcrWebSocketManager(
                 runCatching { session.close() }
             }
             return JdcrHttpResult.Success(Unit)
+        } catch (e: CancellationException) {
+            session?.cancel()
+            throw e
         } catch (e: Exception) {
             session?.close()
             return getRequestFailResult(pathOrUrl, e)
-        }
-    }
-
-    private fun addConnection(url: String, connection: JdcrWsConnection) {
-        synchronized(connectionLock) {
-            connections.getOrPut(url) { mutableSetOf() }.add(connection)
         }
     }
 
@@ -157,11 +157,10 @@ class JdcrWebSocketManager(
         pathOrUrl: String,
         request: HttpRequestBuilder.() -> Unit = {},
     ): JdcrHttpResult<JdcrWsConnection> = handleRequestResult(pathOrUrl) {
-
+        wsScope.ensureActive()
         val url = resolveUrl(pathOrUrl)
         val session = client.webSocketSession(urlString = url, block = request)
         val events = Channel<JdcrHttpResult<WsEvent>>(Channel.BUFFERED)
-        var connection: JdcrWsConnection? = null
         val readJob = wsScope.launch(start = CoroutineStart.LAZY) {
             try {
                 events.send(JdcrHttpResult.Success(WsEvent.Open))
@@ -200,16 +199,10 @@ class JdcrWebSocketManager(
                 events.close(e)
             } catch (e: Exception) {
                 events.close(e)
-            } finally {
-                events.close()
-                session.cancel()
-                connection?.let {
-                    removeConnection(url, it)
-                }
             }
         }
 
-        connection = JdcrWsConnection(
+        val connection = JdcrWsConnection(
             pathOrUrl = pathOrUrl,
             events = events.receiveAsFlow()
                 .catch { cause ->
@@ -243,7 +236,16 @@ class JdcrWebSocketManager(
                 removeConnection(url, conn)
             },
         )
-        addConnection(url, connection)
+        synchronized(connectionLock) {
+            if (wsScope.isActive) connections.getOrPut(url) { mutableSetOf() }.add(connection)
+        }
+        // 销毁可能发生在握手期间或读任务首次调度前，此时协程体的 finally 不会执行。
+        readJob.invokeOnCompletion {
+            events.close()
+            session.cancel()
+            removeConnection(url, connection)
+        }
+        wsScope.ensureActive()
         readJob.start()
         connection
     }
@@ -296,11 +298,11 @@ class JdcrWebSocketManager(
 
     override fun destroyClient() {
         JdcrHttpLog.w("触发ws,destroyClient")
+        wsScope.cancel()
         synchronized(connectionLock) {
             connections.clear()
         }
         cancelLegacySessions()
-        wsScope.cancel()
         client.close()
         synchronized(lock) {
             if (manager === this) manager = null

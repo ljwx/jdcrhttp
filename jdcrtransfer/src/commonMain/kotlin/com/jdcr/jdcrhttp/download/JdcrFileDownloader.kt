@@ -164,26 +164,11 @@ internal class JdcrFileDownloader(
                 }
 
                 HttpStatusCode.PartialContent -> {
-                    val contentRange = parseContentRange(
-                        response.headers[HttpHeaders.ContentRange]
-                    ) ?: throw JdcrDownloadProtocolException(
-                        "206 响应缺少合法的 Content-Range"
+                    val contentRange = checkedPartialRange(
+                        value = response.headers[HttpHeaders.ContentRange],
+                        offset = resumeContext.offset,
+                        contentLength = response.contentLength(),
                     )
-                    if (contentRange.start != resumeContext.offset) {
-                        throw JdcrDownloadProtocolException(
-                            "Content-Range 起点错误，expected=${resumeContext.offset}, " +
-                                    "actual=${contentRange.start}"
-                        )
-                    }
-                    val rangeLength = contentRange.endInclusive - contentRange.start + 1L
-                    response.contentLength()?.let { contentLength ->
-                        if (contentLength != rangeLength) {
-                            throw JdcrDownloadProtocolException(
-                                "Content-Length 与 Content-Range 不一致"
-                            )
-                        }
-                    }
-
                     transferResponse(
                         request = request,
                         url = url,
@@ -201,6 +186,7 @@ internal class JdcrFileDownloader(
                         response.headers[HttpHeaders.ContentRange]
                     )
                     if (resumeContext.offset > 0L && totalBytes == resumeContext.offset) {
+                        response.checkedValidator(resumeContext.metadata)
                         completeExistingPartial(request, totalBytes)
                         RequestOutcome.Completed
                     } else {
@@ -222,18 +208,12 @@ internal class JdcrFileDownloader(
         resumed: Boolean,
         previousMetadata: DownloadMetadata?,
     ) {
-        val responseValidator = response.downloadValidator()
-        if (previousMetadata != null && responseValidator != null &&
-            previousMetadata.validator != responseValidator
-        ) {
-            throw JdcrDownloadProtocolException("续传响应的文件校验标识已经变化")
-        }
+        val activeValidator = response.checkedValidator(previousMetadata)
         if (totalBytes != null && totalBytes < offset) {
             throw JdcrDownloadProtocolException("响应文件总长度小于已下载长度")
         }
 
         if (offset == 0L) resetPartial(request)
-        val activeValidator = previousMetadata?.validator ?: responseValidator
         if (activeValidator == null) {
             request.metadataFile.remove()
         } else {
@@ -445,6 +425,14 @@ internal class JdcrFileDownloader(
         }
     }
 
+    private fun HttpResponse.checkedValidator(previous: DownloadMetadata?): DownloadValidator? {
+        val received = downloadValidator() ?: return previous?.validator
+        if (previous != null && previous.validator != received) {
+            throw JdcrDownloadProtocolException("续传响应的文件校验标识已经变化")
+        }
+        return received
+    }
+
     private fun HttpResponse.downloadValidator(): DownloadValidator? {
         val etag = headers[HttpHeaders.ETag]
             ?.trim()
@@ -531,32 +519,3 @@ internal class JdcrFileDownloader(
         private const val METADATA_VALIDATOR_VALUE = "validatorValue"
     }
 }
-
-internal data class ParsedContentRange(
-    val start: Long,
-    val endInclusive: Long,
-    val total: Long?,
-)
-
-internal fun parseContentRange(value: String?): ParsedContentRange? {
-    val match = value?.trim()?.let(CONTENT_RANGE_REGEX::matchEntire) ?: return null
-    val start = match.groupValues[1].toLongOrNull() ?: return null
-    val end = match.groupValues[2].toLongOrNull() ?: return null
-    val total = match.groupValues[3].takeUnless { it == "*" }?.toLongOrNull()
-    if (end < start || total != null && end >= total) return null
-    return ParsedContentRange(start, end, total)
-}
-
-internal fun parseUnsatisfiedContentRange(value: String?): Long? {
-    val match = value?.trim()?.let(UNSATISFIED_CONTENT_RANGE_REGEX::matchEntire) ?: return null
-    return match.groupValues[1].toLongOrNull()
-}
-
-private val CONTENT_RANGE_REGEX = Regex(
-    pattern = "^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$",
-    option = RegexOption.IGNORE_CASE,
-)
-private val UNSATISFIED_CONTENT_RANGE_REGEX = Regex(
-    pattern = "^bytes\\s+\\*/(\\d+)$",
-    option = RegexOption.IGNORE_CASE,
-)

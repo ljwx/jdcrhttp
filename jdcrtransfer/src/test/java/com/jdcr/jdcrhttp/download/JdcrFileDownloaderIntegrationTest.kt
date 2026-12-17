@@ -42,23 +42,6 @@ class JdcrFileDownloaderIntegrationTest {
     }
 
     @Test
-    fun contentRangeParsersAcceptValidRangesAndRejectInvalidOnes() {
-        assertEquals(
-            ParsedContentRange(start = 10L, endInclusive = 19L, total = 100L),
-            parseContentRange("bytes 10-19/100"),
-        )
-        assertEquals(
-            ParsedContentRange(start = 10L, endInclusive = 19L, total = null),
-            parseContentRange("bytes 10-19/*"),
-        )
-        assertEquals(null, parseContentRange("bytes 20-19/100"))
-        assertEquals(null, parseContentRange("bytes 10-100/100"))
-        assertEquals(null, parseContentRange("invalid"))
-        assertEquals(100L, parseUnsatisfiedContentRange("bytes */100"))
-        assertEquals(null, parseUnsatisfiedContentRange("bytes 0-99/100"))
-    }
-
-    @Test
     fun existingDestinationCompletesWithoutStartingANetworkRequest() = runBlocking {
         val requestCount = AtomicInteger()
         val engine = MockEngine {
@@ -189,6 +172,30 @@ class JdcrFileDownloaderIntegrationTest {
         assertArrayEquals(payload, destination.readBytes())
         assertFalse(request.partialFile.exists())
         assertFalse(request.metadataFile.exists())
+    }
+
+    @Test
+    fun rangeNotSatisfiableCannotPublishSameLengthPartialWithChangedValidator() = runBlocking {
+        val partial = testPayload(512)
+        val engine = MockEngine {
+            respond(
+                content = ByteReadChannel.Empty,
+                status = HttpStatusCode.RequestedRangeNotSatisfiable,
+                headers = responseHeaders(
+                    HttpHeaders.ContentRange to "bytes */${partial.size}",
+                    HttpHeaders.ETag to NEW_ETAG,
+                ),
+            )
+        }
+        val destination = temporaryFolder.newFile().apply { writeText("previous") }
+        val request = JdcrDownloadRequest(URL, destination, overwriteExisting = true)
+        seedPartial(request, URL, partial, ETAG)
+
+        val failed = newManager(engine).downloadFile(request).toList().last() as JdcrDownloadState.Failed
+        assertTrue(failed.error.exception.cause is JdcrDownloadProtocolException)
+        assertEquals("previous", destination.readText())
+        assertArrayEquals(partial, request.partialFile.readBytes())
+        assertTrue(request.metadataFile.exists())
     }
 
     @Test

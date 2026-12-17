@@ -12,5 +12,8 @@ kotlin {
             implementation(libs.atomicfu)
         }
         commonTest.dependencies { implementation(libs.ktor.client.mock) }
+        named("androidHostTest") {
+            dependencies { implementation("com.squareup.okhttp3:mockwebserver:4.12.0") }
+        }
     }
 }

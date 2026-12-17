@@ -5,6 +5,8 @@ import com.jdcr.jdcrhttp.download.JdcrDownloadState
 import com.jdcr.jdcrhttp.download.JdcrFileDownloader
 import com.jdcr.jdcrhttp.request.JdcrRequestBuilder
 import com.jdcr.jdcrhttp.request.JdcrRequestOptions
+import com.jdcr.jdcrhttp.response.JdcrHttpResult
+import com.jdcr.jdcrhttp.response.getRequestFailResult
 import com.jdcr.jdcrhttp.upload.JdcrFileUploader
 import com.jdcr.jdcrhttp.upload.JdcrUploadRequest
 import com.jdcr.jdcrhttp.upload.JdcrUploadState
@@ -14,7 +16,9 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.util.reflect.TypeInfo
 import io.ktor.util.reflect.typeInfo
 import kotlin.reflect.KClass
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 class JdcrTransferClient(val session: JdcrHttpSession) {
     private val fileDownloader = JdcrFileDownloader(
@@ -31,11 +35,10 @@ class JdcrTransferClient(val session: JdcrHttpSession) {
     fun downloadFile(
         request: JdcrDownloadRequest,
         block: JdcrRequestBuilder.() -> Unit = {},
-    ): Flow<JdcrDownloadState> {
-        val options = JdcrRequestBuilder()
-            .apply(block)
-            .build()
-        return fileDownloader.download(request, options)
+    ): Flow<JdcrDownloadState> = transferFlow(request.pathOrUrl, block, failed = { error ->
+        JdcrDownloadState.Failed(request.destination, error, partialFile = null, canResume = false)
+    }) { options ->
+        fileDownloader.download(request, options)
     }
 
     /**
@@ -49,15 +52,32 @@ class JdcrTransferClient(val session: JdcrHttpSession) {
     inline fun <reified T> uploadFile(
         request: JdcrUploadRequest,
         noinline block: JdcrRequestBuilder.() -> Unit = {},
-    ): Flow<JdcrUploadState<T>> {
-        val options = JdcrRequestBuilder()
-            .apply(block)
-            .build()
+    ): Flow<JdcrUploadState<T>> = transferFlow(request.pathOrUrl, block, failed = { error ->
+        JdcrUploadState.Failed(error, bytesUploaded = 0L)
+    }) { options ->
         val responseType = T::class
         val responseTypeInfo = typeInfo<T>()
-        return uploadFileInternal(request, options) { response ->
+        uploadFileInternal(request, options) { response ->
             parseUploadResponse(response, responseType, responseTypeInfo)
         }
+    }
+
+    // 配置在调用时只求值一次。捕获范围不包含网络执行和下游收集器。
+    @PublishedApi
+    internal inline fun <S> transferFlow(
+        pathOrUrl: String,
+        block: JdcrRequestBuilder.() -> Unit,
+        crossinline failed: (JdcrHttpResult.Failure) -> S,
+        create: (JdcrRequestOptions) -> Flow<S>,
+    ): Flow<S> {
+        val options = try {
+            JdcrRequestBuilder().apply(block).build()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            return flow { emit(failed(getRequestFailResult(pathOrUrl, error))) }
+        }
+        return create(options)
     }
 
     @PublishedApi

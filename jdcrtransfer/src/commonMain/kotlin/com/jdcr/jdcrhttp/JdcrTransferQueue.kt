@@ -51,36 +51,46 @@ class JdcrTransferQueue(
     fun enqueueDownload(
         request: JdcrDownloadRequest,
         block: JdcrRequestBuilder.() -> Unit = {},
-    ): TransferTask<JdcrDownloadState> = enqueue(transfers.downloadFile(request, block)) { event ->
-        when (event) {
-            is JdcrDownloadState.Completed -> TransferStatus.Completed(event)
-            is JdcrDownloadState.Failed -> TransferStatus.Failed(event.error.exception, event)
-            else -> TransferStatus.Running(event)
+    ): TransferTask<JdcrDownloadState> =
+        cancelledIfClosed<JdcrDownloadState>() ?: enqueue(transfers.downloadFile(request, block)) { event ->
+            when (event) {
+                is JdcrDownloadState.Completed -> TransferStatus.Completed(event)
+                is JdcrDownloadState.Failed -> TransferStatus.Failed(event.error.exception, event)
+                else -> TransferStatus.Running(event)
+            }
         }
-    }
 
     inline fun <reified T> enqueueUpload(
         request: JdcrUploadRequest,
         noinline block: JdcrRequestBuilder.() -> Unit = {},
-    ): TransferTask<JdcrUploadState<T>> = enqueue(transfers.uploadFile<T>(request, block)) { event ->
-        when (event) {
-            is JdcrUploadState.Completed -> TransferStatus.Completed(event)
-            is JdcrUploadState.Failed -> TransferStatus.Failed(event.error.exception, event)
-            else -> TransferStatus.Running(event)
+    ): TransferTask<JdcrUploadState<T>> =
+        cancelledIfClosed<JdcrUploadState<T>>() ?: enqueue(transfers.uploadFile<T>(request, block)) { event ->
+            when (event) {
+                is JdcrUploadState.Completed -> TransferStatus.Completed(event)
+                is JdcrUploadState.Failed -> TransferStatus.Failed(event.error.exception, event)
+                else -> TransferStatus.Running(event)
+            }
         }
+
+    @PublishedApi
+    internal fun <S> cancelledIfClosed(): TransferTask<S>? {
+        if (lifetime.isActive) return null
+        val state = MutableStateFlow<TransferStatus<S>>(TransferStatus.Cancelled)
+        return TransferTask(state.asStateFlow(), Job().apply { cancel() })
     }
 
     @PublishedApi
     internal fun <S> enqueue(events: Flow<S>, status: (S) -> TransferStatus<S>): TransferTask<S> {
-        check(lifetime.isActive) { "传输队列已关闭" }
+        // 配置块执行期间也可能关闭队列，提交前再核对。
+        cancelledIfClosed<S>()?.let { return it }
         val state = MutableStateFlow<TransferStatus<S>>(TransferStatus.Queued)
         val binding = transfers.session.client.bindLogin()
         // 在调用线程按入队顺序申请许可。实际文件 I/O 由传输 Flow 调度。
         val job = scope.launch(binding ?: EmptyCoroutineContext, start = CoroutineStart.UNDISPATCHED) {
             permits.withPermit {
                 ensureActive()
-                binding?.ensureCurrent()
                 try {
+                    binding?.ensureCurrent()
                     events.collect { state.value = status(it) }
                 } catch (cancel: CancellationException) {
                     throw cancel

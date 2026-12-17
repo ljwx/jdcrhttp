@@ -19,7 +19,11 @@ private val managedHeader = AttributeKey<Any>("jdcr.managedAuth")
 @Suppress("DEPRECATION")
 internal fun jdcrAuth(config: JdcrHttpConfigAuth) = createClientPlugin("JdcrAuth") {
     val session = config.session
-    if (session != null) client.attributes.put(sessionKey, session)
+    if (session != null) {
+        client.attributes.put(sessionKey, session)
+        session.attachClient()
+        onClose { session.detachClient() }
+    }
     val provider = config.provider
     val bearer = config.enableDefaultPlugin
     val key = if (bearer) HttpHeaders.Authorization else config.disableDefaultAndCustomKey ?: HttpHeaders.Authorization

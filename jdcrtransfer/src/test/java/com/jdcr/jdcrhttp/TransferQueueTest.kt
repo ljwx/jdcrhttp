@@ -7,6 +7,7 @@ import com.jdcr.jdcrhttp.config.JdcrHttpConfig
 import com.jdcr.jdcrhttp.config.JdcrHttpConfigAuth
 import com.jdcr.jdcrhttp.config.JdcrHttpConfigRetry
 import com.jdcr.jdcrhttp.download.JdcrDownloadRequest
+import com.jdcr.jdcrhttp.download.JdcrDownloadState
 import com.jdcr.jdcrhttp.upload.JdcrUploadRequest
 import com.jdcr.jdcrhttp.upload.JdcrUploadState
 import com.sun.net.httpserver.HttpServer
@@ -18,7 +19,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.single
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -77,6 +80,41 @@ class TransferQueueTest {
         }
     }
 
+    @Test fun failedConfigurationIsCapturedOnceWithoutNetworkOrFileChanges() = queued { queue ->
+        val file = dir.newFile().apply { writeText("original") }
+        val download = JdcrDownloadRequest("bad", file, overwriteExisting = true)
+        val upload = JdcrUploadRequest.binary("bad", file)
+        var calls = 0
+        val events = files.downloadFile(download) {
+            calls++
+            header("", "dynamic")
+        }
+        assertEquals(1, calls)
+        repeat(2) {
+            val failure = assertIs<JdcrDownloadState.Failed>(events.single())
+            assertIs<IllegalArgumentException>(failure.error.exception.cause)
+        }
+        assertEquals(1, calls)
+        val task = queue.enqueueUpload<Unit>(upload) { error("credentials unavailable") }
+        val failed = assertIs<TransferStatus.Failed<*>>(task.await())
+        assertEquals(0L, assertIs<JdcrUploadState.Failed>(failed.detail).bytesUploaded)
+        assertEquals("credentials unavailable", failed.error.cause?.message)
+        assertEquals("original", file.readText())
+        assertTrue(requests.isEmpty())
+        assertIs<TransferStatus.Completed<*>>(queue.enqueueUpload<String>(upload).await())
+    }
+
+    @Test fun configurationDoesNotInterceptCancellationOrFatalErrors() = queued { queue ->
+        val file = dir.newFile()
+        assertFailsWith<CancellationException> {
+            queue.enqueueDownload(JdcrDownloadRequest("bad", file)) { throw CancellationException("stop") }
+        }
+        assertFailsWith<AssertionError> {
+            files.uploadFile<Unit>(JdcrUploadRequest.binary("bad", file)) { throw AssertionError("fatal") }
+        }
+        assertTrue(requests.isEmpty())
+    }
+
     @Test fun mixedTasksShareSlotsAndPreserveContent() = queued { queue ->
         val output = dir.newFile().apply { delete() }
         val input = dir.newFile().apply { writeBytes(ByteArray(180_000) { it.toByte() }) }
@@ -109,8 +147,27 @@ class TransferQueueTest {
         queue.close()
         assertEquals(TransferStatus.Cancelled, pending.await())
         assertEquals(TransferStatus.Cancelled, active.await())
-        assertFailsWith<IllegalStateException> { queue.enqueueUpload<Unit>(request) }
+        var configured = 0
+        val lateUpload = queue.enqueueUpload<Unit>(request) { configured++ }
+        val lateDownload = queue.enqueueDownload(JdcrDownloadRequest("late", dir.newFile())) { configured++ }
+        assertEquals(0, configured)
+        for (task in listOf(lateDownload, lateUpload)) {
+            assertEquals(TransferStatus.Cancelled, task.state.value)
+            assertEquals(TransferStatus.Cancelled, task.await())
+        }
         assertEquals(listOf("/wait"), requests.toList())
+    }
+
+    @Test fun closingDuringConfigurationDoesNotStartRequest() = queued { queue ->
+        var configured = 0
+        val task = queue.enqueueUpload<Unit>(JdcrUploadRequest.binary("late", dir.newFile())) {
+            configured++
+            queue.close()
+        }
+        assertEquals(1, configured)
+        assertEquals(TransferStatus.Cancelled, task.state.value)
+        assertEquals(TransferStatus.Cancelled, task.await())
+        assertTrue(requests.isEmpty())
     }
 
     @Test fun staleUploadCannotUseAnotherLogin() = queued { queue ->

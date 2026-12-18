@@ -5,13 +5,11 @@ import com.jdcr.jdcrhttp.TransferRateLimiter
 import com.jdcr.jdcrhttp.fs
 import com.jdcr.jdcrhttp.localPath
 import com.jdcr.jdcrhttp.nanoTime
-import com.jdcr.jdcrhttp.readProperties
 import com.jdcr.jdcrhttp.remove
 import com.jdcr.jdcrhttp.request.JdcrRequestOptions
 import com.jdcr.jdcrhttp.request.applyJdcrRequest
 import com.jdcr.jdcrhttp.response.getRequestFailResult
 import com.jdcr.jdcrhttp.size
-import com.jdcr.jdcrhttp.writeProperties
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.ClientRequestException
 import io.ktor.client.plugins.HttpTimeoutConfig
@@ -38,7 +36,6 @@ import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.withLock
-import okio.ByteString.Companion.encodeUtf8
 import okio.HashingSink
 import okio.IOException
 import okio.blackholeSink
@@ -63,10 +60,7 @@ internal class JdcrFileDownloader(
             throw error
         } catch (error: Exception) {
             val failure = getRequestFailResult(request.pathOrUrl, error)
-            val metadata = readMetadata(request.metadataFile)
-            val resumable = request.partialFile.size() > 0L &&
-                    metadata?.sourceKey == sourceKey(resolveUrl(request.pathOrUrl)) &&
-                    metadata.validator.value.isNotBlank()
+            val resumable = DownloadResume.canResume(request, resolveUrl)
 
             emit(
                 JdcrDownloadState.Failed(
@@ -107,7 +101,7 @@ internal class JdcrFileDownloader(
         var restartAttempted = false
 
         while (true) {
-            val resumeContext = resolveResumeContext(request, url)
+            val resumeContext = DownloadResume.prepare(request, url)
             val outcome = executeRequest(request, options, url, resumeContext)
             if (outcome == RequestOutcome.Completed) return
 
@@ -117,7 +111,7 @@ internal class JdcrFileDownloader(
                 )
             }
             restartAttempted = true
-            resetPartial(request)
+            DownloadResume.discard(request)
         }
     }
 
@@ -213,15 +207,8 @@ internal class JdcrFileDownloader(
             throw JdcrDownloadProtocolException("响应文件总长度小于已下载长度")
         }
 
-        if (offset == 0L) resetPartial(request)
-        if (activeValidator == null) {
-            request.metadataFile.remove()
-        } else {
-            writeMetadata(
-                request.metadataFile,
-                DownloadMetadata(sourceKey(url), activeValidator)
-            )
-        }
+        if (offset == 0L) DownloadResume.discard(request)
+        DownloadResume.save(request, url, activeValidator)
 
         emit(
             JdcrDownloadState.Started(
@@ -378,39 +365,14 @@ internal class JdcrFileDownloader(
         fs.createDirectories(requireNotNull(destination.parent) { "destination 必须有父目录" })
 
         if (!request.resume) {
-            resetPartial(request)
+            DownloadResume.discard(request)
         }
-    }
-
-    private fun resolveResumeContext(
-        request: JdcrDownloadRequest,
-        url: String,
-    ): ResumeContext {
-        if (!request.resume || fs.metadataOrNull(request.partialFile.localPath)?.isRegularFile != true || request.partialFile.size() <= 0L) {
-            request.metadataFile.remove()
-            return ResumeContext(0L, null)
-        }
-
-        val metadata = readMetadata(request.metadataFile)
-        val canResume = metadata != null &&
-                metadata.sourceKey == sourceKey(url) &&
-                metadata.validator.value.isNotBlank()
-        if (!canResume) {
-            resetPartial(request)
-            return ResumeContext(0L, null)
-        }
-        return ResumeContext(request.partialFile.size(), metadata)
-    }
-
-    private fun resetPartial(request: JdcrDownloadRequest) {
-        request.partialFile.remove()
-        request.metadataFile.remove()
     }
 
     private fun verifyChecksum(request: JdcrDownloadRequest, actual: String?) {
         val expected = request.normalizedExpectedSha256 ?: return
         if (actual != expected) {
-            resetPartial(request)
+            DownloadResume.discard(request)
             throw JdcrDownloadChecksumException(expected, actual.orEmpty())
         }
     }
@@ -445,29 +407,6 @@ internal class JdcrFileDownloader(
             ?.let { DownloadValidator(ValidatorKind.LAST_MODIFIED, it) }
     }
 
-    private fun writeMetadata(file: JdcrFile, metadata: DownloadMetadata) {
-        writeProperties(file, mapOf(
-            METADATA_SOURCE to metadata.sourceKey,
-            METADATA_VALIDATOR_KIND to metadata.validator.kind.name,
-            METADATA_VALIDATOR_VALUE to metadata.validator.value,
-        ))
-    }
-
-    private fun readMetadata(file: JdcrFile): DownloadMetadata? = runCatching {
-        val properties = readProperties(file)
-        DownloadMetadata(
-            sourceKey = properties.get(METADATA_SOURCE) ?: return null,
-            validator = DownloadValidator(
-                kind = ValidatorKind.valueOf(
-                    properties.get(METADATA_VALIDATOR_KIND) ?: return null
-                ),
-                value = properties.get(METADATA_VALIDATOR_VALUE) ?: return null,
-            )
-        )
-    }.getOrNull()
-
-    private fun sourceKey(url: String) = url.encodeUtf8().sha256().hex()
-
     private suspend fun sha256(file: JdcrFile): String {
         val digest = HashingSink.sha256(blackholeSink())
         digest.updateFrom(file)
@@ -486,26 +425,6 @@ internal class JdcrFileDownloader(
         }
     }
 
-    private data class ResumeContext(
-        val offset: Long,
-        val metadata: DownloadMetadata?,
-    )
-
-    private data class DownloadMetadata(
-        val sourceKey: String,
-        val validator: DownloadValidator,
-    )
-
-    private data class DownloadValidator(
-        val kind: ValidatorKind,
-        val value: String,
-    )
-
-    private enum class ValidatorKind {
-        ETAG,
-        LAST_MODIFIED,
-    }
-
     private enum class RequestOutcome {
         Completed,
         RestartFromZero,
@@ -514,8 +433,5 @@ internal class JdcrFileDownloader(
     companion object {
         private const val NANOS_PER_MILLISECOND = 1_000_000L
         private const val NANOS_PER_SECOND = 1_000_000_000L
-        private const val METADATA_SOURCE = "source"
-        private const val METADATA_VALIDATOR_KIND = "validatorKind"
-        private const val METADATA_VALIDATOR_VALUE = "validatorValue"
     }
 }

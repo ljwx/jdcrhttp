@@ -36,6 +36,34 @@ class JdcrFileDownloaderIntegrationTest {
 
     private val managers = mutableListOf<JdcrTransferClient>()
 
+    @Test
+    fun staleSourceIsOnlyDiscardedWhenPreparingTheNextRequest() {
+        val target = temporaryFolder.newFolder("different-url").resolve("payload.bin")
+        val request = JdcrDownloadRequest(URL, target, overwriteExisting = true)
+        seedPartial(request, "$URL?old", byteArrayOf(1, 2), ETAG)
+        assertFalse(DownloadResume.canResume(request) { it })
+        assertTrue(request.metadataFile.exists())
+        assertTrue(request.partialFile.exists())
+        assertEquals(0L, DownloadResume.prepare(request, URL).offset)
+        assertFalse(request.metadataFile.exists())
+        assertFalse(request.partialFile.exists())
+    }
+
+    @Test
+    fun corruptedValidatorRestartsWithoutSendingRange() = runBlocking {
+        val request = JdcrDownloadRequest(URL, temporaryFolder.newFile(), overwriteExisting = true)
+        seedPartial(request, URL, byteArrayOf(1), ETAG)
+        request.metadataFile.writeText("source=" + sha256(URL.toByteArray()) + "\nvalidatorKind=BAD\nvalidatorValue=x")
+        val engine = MockEngine {
+            assertFalse(it.headers.contains(HttpHeaders.Range))
+            assertFalse(it.headers.contains(HttpHeaders.IfRange))
+            respond(ByteReadChannel("new"), headers = responseHeaders(HttpHeaders.ContentLength to "3"))
+        }
+        requireCompleted(newManager(engine).downloadFile(request).toList())
+        assertEquals("new", request.destination.readText())
+        assertFalse(request.metadataFile.exists())
+    }
+
     @After
     fun tearDown() {
         managers.forEach { it.session.close() }

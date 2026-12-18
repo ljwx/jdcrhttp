@@ -129,7 +129,7 @@ object JdcrHttpClientFactory {
                 logger = object : Logger {
                     override fun log(message: String) {
                         val output = JdcrHttpUtils.sanitizeLogMessage(message, "****")
-                        JdcrHttpLog.i(output) // 输出到项目日志
+                        JdcrHttpLog.i(output)
                     }
                 }
             }

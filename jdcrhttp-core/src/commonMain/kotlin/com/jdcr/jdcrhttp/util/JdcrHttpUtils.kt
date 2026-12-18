@@ -3,9 +3,9 @@ package com.jdcr.jdcrhttp.util
 object JdcrHttpUtils {
 
     private val sensitiveHeaderRegex =
-        Regex("(?im)^(Authorization|Proxy-Authorization|Cookie|Set-Cookie):\\s*(.+)$")
+        Regex("""(?im)^([ \t]*(?:->\s*)?(?:Authorization|Proxy-Authorization|Cookie|Set-Cookie|X-Api-Key))[ \t]*:.*$""")
     private val sensitiveJsonRegex =
-        Regex("(?i)\"(access_token|refresh_token|token|password|passwd|pwd|authorization)\"\\s*:\\s*\"([^\"]*)\"")
+        Regex("""(?i)"(access_token|refresh_token|token|password|passwd|pwd|authorization)"\s*:\s*"[^"\\]*(?:\\.[^"\\]*)*(?:"|$)""")
     private val sensitiveFormRegex =
         Regex("(?i)(access_token|refresh_token|token|password|passwd|pwd)=([^&\\s]+)")
     private val bearerTokenRegex = Regex("(?i)Bearer\\s+[A-Za-z0-9\\-._~+/]+=*")
@@ -21,7 +21,7 @@ object JdcrHttpUtils {
         sanitized = sensitiveFormRegex.replace(sanitized) { match ->
             "${match.groupValues[1]}=$redactedText"
         }
-        sanitized = bearerTokenRegex.replace(sanitized, "Bearer $redactedText")
+        sanitized = bearerTokenRegex.replace(sanitized) { "Bearer $redactedText" }
         return sanitized
     }
 }

@@ -21,7 +21,6 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.WebSocketSession
 import io.ktor.websocket.close
 import io.ktor.websocket.readBytes
-import io.ktor.websocket.readReason
 import io.ktor.websocket.readText
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
@@ -117,9 +116,6 @@ class JdcrWebSocketManager(
                     launch {
                         for (frame in session.incoming) {
                             when (frame) {
-                                is Frame.Ping -> JdcrHttpLog.i("🏓 收到 Ping")
-                                is Frame.Pong -> JdcrHttpLog.i("🏓 收到 Pong")
-                                is Frame.Close -> JdcrHttpLog.w("收到关闭帧:${frame.readReason()?.message ?: "未知原因"}")
                                 is Frame.Text -> onMessage(WsMessage.Text(frame.readText()))
                                 is Frame.Binary -> onMessage(WsMessage.Binary(frame.readBytes()))
                                 else -> Unit
@@ -186,11 +182,11 @@ class JdcrWebSocketManager(
                 )
                 if (closedEvent.isNormal) {
                     JdcrHttpLog.i(
-                        "WebSocket正常关闭: code=${closedEvent.code}, reason=${closedEvent.reason}"
+                        "WebSocket正常关闭: code=${closedEvent.code}"
                     )
                 } else {
                     JdcrHttpLog.w(
-                        "WebSocket异常关闭: code=${closedEvent.code}, reason=${closedEvent.reason}"
+                        "WebSocket异常关闭: code=${closedEvent.code}"
                     )
                 }
                 events.send(JdcrHttpResult.Success(closedEvent))
@@ -297,7 +293,7 @@ class JdcrWebSocketManager(
     }
 
     override fun destroyClient() {
-        JdcrHttpLog.w("触发ws,destroyClient")
+        JdcrHttpLog.i("销毁 WebSocket 客户端")
         wsScope.cancel()
         synchronized(connectionLock) {
             connections.clear()
